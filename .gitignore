@@ -33,3 +33,9 @@ logs/
 # Temporary files
 tmp/
 temp/
+
+# Project-specific ignores
+backend/data/
+backend/tests/*.db
+frontend/node_modules/
+frontend/dist/
