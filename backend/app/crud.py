@@ -27,8 +27,14 @@ def create_project(session: Session, payload: schemas.ProjectCreate) -> models.P
     return project
 
 
-def list_projects(session: Session) -> List[models.Project]:
-    return session.scalars(select(models.Project).order_by(models.Project.created_at.desc())).all()
+def list_projects(session: Session, skip: int = 0, limit: int = 50) -> List[models.Project]:
+    """List projects with pagination support."""
+    return session.scalars(
+        select(models.Project)
+        .order_by(models.Project.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+    ).all()
 
 
 def get_project(session: Session, project_id: int) -> Optional[models.Project]:
@@ -158,33 +164,62 @@ def append_run_event(
     return event
 
 
-def list_runs_for_workflow(session: Session, workflow_id: int) -> List[models.AutomationRun]:
-    stmt = select(models.AutomationRun).where(models.AutomationRun.workflow_id == workflow_id).order_by(
-        models.AutomationRun.started_at.desc()
+def list_runs_for_workflow(session: Session, workflow_id: int, skip: int = 0, limit: int = 50) -> List[models.AutomationRun]:
+    """List automation runs for a workflow with pagination support."""
+    stmt = (
+        select(models.AutomationRun)
+        .where(models.AutomationRun.workflow_id == workflow_id)
+        .order_by(models.AutomationRun.started_at.desc())
+        .offset(skip)
+        .limit(limit)
     )
     return session.scalars(stmt).all()
 
 
 def compute_dashboard_metrics(session: Session) -> schemas.DashboardMetrics:
+    """
+    Compute dashboard metrics efficiently using SQL aggregations.
+
+    Optimized to avoid loading all runs into memory by using database-level aggregations.
+    """
     total_projects = session.scalar(select(func.count(models.Project.id))) or 0
     active_workflows = session.scalar(
         select(func.count(models.Workflow.id)).join(models.Project).where(models.Project.status == models.ProjectStatus.ACTIVE)
     ) or 0
 
     seven_days_ago = datetime.utcnow() - timedelta(days=7)
-    recent_runs: Iterable[models.AutomationRun] = session.scalars(
-        select(models.AutomationRun).where(models.AutomationRun.started_at >= seven_days_ago)
+
+    # Count total runs in last 7 days using SQL
+    runs_last_7_days = session.scalar(
+        select(func.count(models.AutomationRun.id)).where(
+            models.AutomationRun.started_at >= seven_days_ago
+        )
+    ) or 0
+
+    # Count successful runs using SQL
+    successful_runs = session.scalar(
+        select(func.count(models.AutomationRun.id)).where(
+            (models.AutomationRun.started_at >= seven_days_ago) &
+            (models.AutomationRun.status == models.RunStatus.COMPLETED)
+        )
+    ) or 0
+
+    # Calculate average runtime using SQL aggregation (only for completed runs with finished_at)
+    # Using julianday for SQLite compatibility, or EXTRACT(EPOCH) for PostgreSQL
+    avg_runtime_seconds = session.scalar(
+        select(
+            func.avg(
+                func.julianday(models.AutomationRun.finished_at) -
+                func.julianday(models.AutomationRun.started_at)
+            ) * 86400  # Convert days to seconds
+        ).where(
+            (models.AutomationRun.started_at >= seven_days_ago) &
+            (models.AutomationRun.finished_at.is_not(None))
+        )
     )
 
-    runs_list = list(recent_runs)
-    runs_last_7_days = len(runs_list)
-    successes = sum(1 for run in runs_list if run.status == models.RunStatus.COMPLETED)
-    total_duration = sum(
-        ((run.finished_at or datetime.utcnow()) - run.started_at).total_seconds() for run in runs_list if run.finished_at
-    )
-
-    success_rate = (successes / runs_last_7_days * 100) if runs_last_7_days else 0.0
-    average_run_time_minutes = (total_duration / 60 / runs_last_7_days) if runs_last_7_days else 0.0
+    success_rate = (successful_runs / runs_last_7_days * 100) if runs_last_7_days else 0.0
+    average_run_time_minutes = (avg_runtime_seconds / 60) if avg_runtime_seconds else 0.0
 
     return schemas.DashboardMetrics(
         total_projects=total_projects,

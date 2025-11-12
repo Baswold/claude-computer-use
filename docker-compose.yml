@@ -1,0 +1,54 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: orchestrator-backend
+    ports:
+      - "8000:8000"
+    environment:
+      - ORCHESTRATOR_DB_URL=sqlite:////app/data/orchestrator.db
+      - CORS_ORIGINS=http://localhost:3000,http://localhost
+      - LOG_LEVEL=INFO
+      - ORCHESTRATOR_SKIP_SEED=0
+    volumes:
+      # Persist database
+      - backend-data:/app/data
+      # Mount source code for development (comment out for production)
+      # - ./backend/app:/app/app
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: orchestrator-frontend
+    ports:
+      - "3000:80"
+    environment:
+      - VITE_API_BASE_URL=http://localhost:8000
+    depends_on:
+      - backend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost/"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  backend-data:
+    driver: local
+
+networks:
+  default:
+    name: orchestrator-network
